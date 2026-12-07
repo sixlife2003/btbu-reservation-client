@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+**/reservation_config.json
+**/reservation_logs/
+legacy_prototypes/
+*.log
+*.pem
+*.key
+*.secret
+*.relay.md

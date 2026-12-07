@@ -1,0 +1,29 @@
+{
+  "base_url": "http://libreservation.btbu.edu.cn",
+  "current_user": "user1",
+  "connect_timeout": 1.5,
+  "read_timeout": 2.5,
+  "clock_samples": 5,
+  "favorites": [],
+  "encrypt_credentials": true,
+  "prewarm_lead_seconds": 8.0,
+  "resync_lead_seconds": 25.0,
+  "users": {
+    "user1": {
+      "name": "用户1",
+      "token": "",
+      "cookie": "",
+      "student_id": 0,
+      "device_id": 0,
+      "backup_device_ids": []
+    },
+    "user2": {
+      "name": "用户2",
+      "token": "",
+      "cookie": "",
+      "student_id": 0,
+      "device_id": 0,
+      "backup_device_ids": []
+    }
+  }
+}
