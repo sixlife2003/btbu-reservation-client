@@ -1,12 +1,12 @@
 # 北京工商大学图书馆预约系统 v2.0
 
-Windows 桌面预约助手，提供四标签图形界面和兼容命令行入口。需要 Python 3.9+（含 Tkinter），依赖见 `requirements.txt`。导入模块不会创建窗口、弹出输入提示或发起网络请求。
+Windows 桌面预约助手，提供四标签图形界面和兼容命令行入口。需要 Python 3.9+（含 Tkinter），依赖见 [requirements.txt](btbu_reservation_client/requirements.txt)。导入模块不会创建窗口、弹出输入提示或发起网络请求。
 
 ## 启动
 
-双击 `start_gui.bat` 打开桌面界面，或双击 `start_cli.bat` 打开命令行菜单。启动器先检测 `py -3`，缺少启动器时自动回退到 `python`；首次缺少 requests 时安装 `requirements.txt` 中的依赖。
+在 `btbu_reservation_client` 目录中双击 [start_gui.bat](btbu_reservation_client/start_gui.bat) 打开桌面界面，或双击 [start_cli.bat](btbu_reservation_client/start_cli.bat) 打开命令行菜单。启动器优先使用 `py -3`，也支持 `python`。启动所需依赖缺失时，启动器会从 `requirements.txt` 安装。
 
-也可以在当前目录执行：
+也可以从仓库根目录打开 PowerShell，运行以下命令。
 
 ```powershell
 Set-Location .\btbu_reservation_client
@@ -71,17 +71,18 @@ Windows 默认通过当前账户的 DPAPI 加密 Token/Cookie，旧明文配置�
 
 学校服务地址默认 `http://libreservation.btbu.edu.cn`，HTTP 不保证传输机密性；只有学校提供并确认官方 HTTPS 地址后才应切换。不要在服务地址中嵌入账号密码。
 
-日志位于 `reservation_logs/`。诊断报告包含版本、掩码账号摘要、DPAPI 状态、最近脱敏日志，以及无凭据的 `HEAD /` 和 `GET /ic-web/seatMenu` 只读探测。导出诊断不会创建、取消或结束预约。旧版脚本与日志在工作区上层 `legacy_prototypes/` 中按原字节归档，并有 SHA-256 清单；历史凭据应由用户在官方系统刷新。
+日志位于 `btbu_reservation_client/reservation_logs/`。诊断报告包含版本、掩码账号摘要、DPAPI 状态、最近脱敏日志，以及无凭据的 `HEAD /` 和 `GET /ic-web/seatMenu` 只读探测。导出诊断不会创建、取消或结束预约。旧版脚本与日志归档在开发工作区根目录的 `legacy_prototypes/`，其中有 SHA-256 清单。历史凭据应由用户在官方系统刷新。
 
 本项目不求解或绕过滑块验证码，不绕过访问控制与限流，不支持用历史脚本中的凭据测试线上系统。请遵守学校规则，合理设置频率和时长。
 
 ## 模块与测试
 
-`btbu_reserve/` 包含模型、配置、DPAPI、导入解析、协议分类、校时、HTTP 客户端、执行器和诊断模块；`btbu_reserve/ui/` 包含主题、纯表单解析和四标签界面。`reservation_core.py` 和 `gui.py` 为兼容导出入口。
+在 [btbu_reservation_client](btbu_reservation_client/) 中，`btbu_reserve/` 包含模型、配置、DPAPI、导入解析、协议分类、校时、HTTP 客户端、执行器和诊断模块。`btbu_reserve/ui/` 包含主题、纯表单解析和四标签界面。`reservation_core.py` 和 `gui.py` 为兼容导出入口。
 
-PowerShell 不会自动把通配符展开成 `py_compile` 的多个路径，可用下面的命令编译全部模块：
+从仓库根目录运行以下命令，进入客户端目录后检查 Python 语法并运行离线测试。
 
 ```powershell
+Set-Location .\btbu_reservation_client
 python -c "import glob, py_compile; [py_compile.compile(p, doraise=True) for p in ['reservation_core.py','final.py','gui.py'] + glob.glob('btbu_reserve/*.py') + glob.glob('btbu_reserve/ui/*.py')]"
 python -m unittest discover -s tests -v
 ```
