@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 **/reservation_config.json
+**/reservation_config.json.*.tmp
 **/reservation_logs/
 legacy_prototypes/
 *.log
@@ -9,3 +10,5 @@ legacy_prototypes/
 *.key
 *.secret
 *.relay.md
+/dist/
+/.windows-build/

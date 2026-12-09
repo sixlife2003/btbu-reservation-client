@@ -1,8 +1,16 @@
-# 北京工商大学图书馆预约系统 v2.0
+# 北京工商大学图书馆预约系统 v2.1
 
-Windows 桌面预约助手，提供四标签图形界面和兼容命令行入口。需要 Python 3.9+（含 Tkinter），依赖见 [requirements.txt](btbu_reservation_client/requirements.txt)。导入模块不会创建窗口、弹出输入提示或发起网络请求。
+Windows 桌面预约助手，支持官网平面图、编号选座和定时预约，同时提供兼容命令行入口。
 
-## 启动
+## Windows 单文件版
+
+在 [GitHub Release](https://github.com/sixlife2003/btbu-reservation-client/releases/tag/v2.1.0) 下载 `BTBU-Reservation-Client-v2.1.0-windows-x64.exe`，双击启动。适用于 64 位 Windows，无需安装 Python 或额外依赖。
+
+从旧版升级时，在「账号与一键导入」点「导入旧版配置」，选择旧客户端目录里的 `reservation_config.json`。账号、收藏和设置会保存到 `%LOCALAPPDATA%\BTBUReservationClient`，凭据使用当前 Windows 账户的 DPAPI 加密，旧文件保留。下次更换 EXE 时，应用会继续使用该数据目录。
+
+## 从源码启动
+
+源码版需要 Python 3.9+（含 Tkinter）。依赖见 [requirements.txt](btbu_reservation_client/requirements.txt)。
 
 在 `btbu_reservation_client` 目录中双击 [start_gui.bat](btbu_reservation_client/start_gui.bat) 打开桌面界面，或双击 [start_cli.bat](btbu_reservation_client/start_cli.bat) 打开命令行菜单。启动器优先使用 `py -3`，也支持 `python`。启动所需依赖缺失时，启动器会从 `requirements.txt` 安装。
 
@@ -65,19 +73,21 @@ HTTP Date 通常只有一秒分辨率，界面中的毫秒数是估计偏移/RTT
 
 ## 配置、安全与诊断
 
-程序首次保存后生成本机 `reservation_config.json`。示例 `reservation_config.example.json` 使用空凭据，不会直接用于连接。配置包括账号、收藏、备用座位、超时、校时样本数和预热/复校提前量。不要提交真实配置。
+程序首次保存后生成本机 `reservation_config.json`。EXE 默认保存在 `%LOCALAPPDATA%\BTBUReservationClient`，源码版保存在 `btbu_reservation_client/`。示例 `reservation_config.example.json` 使用空凭据，不会直接用于连接。配置包括账号、收藏、备用座位、超时、校时样本数和预热/复校提前量。不要提交真实配置。
 
 Windows 默认通过当前账户的 DPAPI 加密 Token/Cookie，旧明文配置在读取后下次保存时自动迁移；不会修改内存中的明文凭据。加密后的配置通常无法被其他 Windows 账户或其他计算机解密。关闭加密、非 Windows 或 DPAPI 不可用时会使用明文存储，顶部安全徽标会提示当前状态。DPAPI 不能保护已运行程序内存或网络传输。
 
 学校服务地址默认 `http://libreservation.btbu.edu.cn`，HTTP 不保证传输机密性；只有学校提供并确认官方 HTTPS 地址后才应切换。不要在服务地址中嵌入账号密码。
 
-日志位于 `btbu_reservation_client/reservation_logs/`。诊断报告包含版本、掩码账号摘要、DPAPI 状态、最近脱敏日志，以及无凭据的 `HEAD /` 和 `GET /ic-web/seatMenu` 只读探测。导出诊断不会创建、取消或结束预约。旧版脚本与日志归档在开发工作区根目录的 `legacy_prototypes/`，其中有 SHA-256 清单。历史凭据应由用户在官方系统刷新。
+日志位于当前数据目录的 `reservation_logs/`。诊断报告包含版本、掩码账号摘要、DPAPI 状态、最近脱敏日志，以及无凭据的 `HEAD /` 和 `GET /ic-web/seatMenu` 只读探测。导出诊断不会创建、取消或结束预约。旧版脚本与日志归档在开发工作区根目录的 `legacy_prototypes/`，其中有 SHA-256 清单。历史凭据应由用户在官方系统刷新。
 
 本项目不求解或绕过滑块验证码，不绕过访问控制与限流，不支持用历史脚本中的凭据测试线上系统。请遵守学校规则，合理设置频率和时长。
 
-## 模块与测试
+## 构建与测试
 
-在 [btbu_reservation_client](btbu_reservation_client/) 中，`btbu_reserve/` 包含模型、配置、DPAPI、导入解析、协议分类、校时、HTTP 客户端、执行器和诊断模块。`btbu_reserve/ui/` 包含主题、纯表单解析和四标签界面。`reservation_core.py` 和 `gui.py` 为兼容导出入口。
+在已安装 Windows x64 Python（含 Tkinter）的机器上，从仓库根目录运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\build_windows.ps1`。构建脚本使用独立环境，并在 `dist/` 生成单文件 EXE 与终端中的 SHA-256 校验值。
+
+在 [btbu_reservation_client](btbu_reservation_client/) 中，`btbu_reserve/` 包含模型、配置、DPAPI、导入解析、协议分类、校时、HTTP 客户端、执行器和诊断模块。GUI 与 CLI 共用 `btbu_reserve/execution.py` 中的预约执行流程。`btbu_reserve/ui/` 包含主题、纯表单解析和四标签界面。`reservation_core.py` 和 `gui.py` 为兼容导出入口。
 
 从仓库根目录运行以下命令，进入客户端目录后检查 Python 语法并运行离线测试。
 

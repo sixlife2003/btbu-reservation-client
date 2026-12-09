@@ -10,35 +10,30 @@ import json
 import re
 from dataclasses import replace
 from datetime import datetime
-from pathlib import Path
 from typing import Optional
 import requests
 
 from reservation_core import (
+    __version__,
     AppConfig,
     ConfigStore,
     ReservationClient,
     ReservationRequest,
     ReservationResult,
-    ReservationRunner,
     ServerClock,
     UserConfig,
     default_times,
     mask_secret,
-    validate_request,
     create_file_logger,
-    DualUserRunner,
+    DualUserResult,
     FavoriteSeat,
     export_diagnostic_report,
     parse_credential_text,
     redact_sensitive,
 )
+from btbu_reserve.execution import run_reservations
+from btbu_reserve.paths import APP_DIR, CONFIG_PATH, LOG_DIR
 from btbu_reserve.ui.forms import parse_backup_device_ids
-
-
-APP_DIR = Path(__file__).resolve().parent
-CONFIG_PATH = APP_DIR / "reservation_config.json"
-LOG_DIR = APP_DIR / "reservation_logs"
 
 
 def setup_logger(secrets_provider=None) -> logging.Logger:
@@ -190,50 +185,21 @@ def execute_reservation(
     timed: bool,
 ) -> None:
     user = config.users[request.user_key]
-    user.validate_credentials(require_device=False)
-    validate_request(request)
     stop_event = threading.Event()
-    client = ReservationClient(config, logger=logger.info)
     try:
         if timed:
-            if not request.target_time:
-                raise ValueError("定时预约必须填写目标发送时间")
-            clock = ServerClock(
-                client.session,
-                config.base_url,
-                timeout=client.timeout,
-                logger=logger.info,
-            )
             logger.info("正在校时，随后等待复校与连接预热，可按 Ctrl+C 取消。")
-            if not clock.coordinate_timed_launch(
-                request.target_time, request.advance_seconds, lambda: client.prewarm(user),
-                stop_event, sample_count=config.clock_samples,
-                resync_lead_seconds=config.resync_lead_seconds,
-                prewarm_lead_seconds=config.prewarm_lead_seconds,
-            ):
-                return
-        else:
-            client.prewarm(user)
-
-        runner = ReservationRunner(client)
-        summary = runner.run(
-            user,
-            request,
-            stop_event=stop_event,
-            on_result=lambda attempt, result: logger.info(result_line(attempt, result)),
-            on_seat_switch=lambda previous, nxt: logger.warning("座位 %s 冲突，立即顺延至 %s", previous, nxt),
+        summaries = run_reservations(
+            config, [(user, request)], stop_event, timed=timed, logger=logger.info,
+            on_result=lambda _key, attempt, result: logger.info(result_line(attempt, result)),
+            on_seat_switch=lambda _key, previous, nxt: logger.warning("座位 %s 冲突，立即顺延至 %s", previous, nxt),
         )
-        logger.info(
-            "发送结束：请求 %d 次，成功 %d 次，停止原因 %s",
-            summary.attempts,
-            summary.successes,
-            summary.stop_reason,
-        )
+        for summary in summaries.values():
+            logger.info("发送结束：请求 %d 次，成功 %d 次，停止原因 %s",
+                        summary.attempts, summary.successes, summary.stop_reason)
     except KeyboardInterrupt:
         stop_event.set()
         logger.warning("用户已取消。")
-    finally:
-        client.close()
 
 
 def test_connection(config: AppConfig, logger: logging.Logger, store: Optional[ConfigStore] = None) -> None:
@@ -401,33 +367,20 @@ def add_favorite(config: AppConfig, seat: FavoriteSeat):
 
 
 def execute_dual(config: AppConfig, tasks, logger: logging.Logger, timed=False):
-    for user, request in tasks:
-        user.validate_credentials(require_device=False)
-        validate_request(request)
     stop_event = threading.Event()
-    coordinator = ReservationClient(config, logger=logger.info)
     try:
-        if timed:
-            request = tasks[0][1]
-            if not request.target_time:
-                raise ValueError("定时预约必须填写目标发送时间")
-            clock = ServerClock(coordinator.session, config.base_url, timeout=coordinator.timeout, logger=logger.info)
-            if not clock.coordinate_timed_launch(request.target_time, request.advance_seconds,
-                lambda: coordinator.prewarm(tasks[0][0]), stop_event, config.clock_samples,
-                config.resync_lead_seconds, config.prewarm_lead_seconds):
-                return None
-        result = DualUserRunner(config, client_factory=lambda _key: ReservationClient(config, logger=logger.info)).run(
-            tasks, stop_event, lambda key, attempt, response: logger.info("%s %s", key, result_line(attempt, response)),
-            lambda key, previous, nxt: logger.warning("%s 座位 %s 冲突，顺延至 %s", key, previous, nxt))
-        for key, summary in result.summaries.items():
+        summaries = run_reservations(
+            config, tuple(tasks), stop_event, timed=timed, logger=logger.info, prewarm_immediate=False,
+            on_result=lambda key, attempt, result: logger.info("%s %s", key, result_line(attempt, result)),
+            on_seat_switch=lambda key, previous, nxt: logger.warning("%s 座位 %s 冲突，顺延至 %s", key, previous, nxt),
+        )
+        for key, summary in summaries.items():
             logger.info("%s 请求 %d 次；成功 %d；最终座位 %s；停止原因 %s", key, summary.attempts,
                         summary.successes, summary.final_device_id, summary.stop_reason)
-        return result
+        return DualUserResult(summaries) if summaries else None
     except KeyboardInterrupt:
         stop_event.set()
         logger.warning("已请求停止双用户任务。")
-    finally:
-        coordinator.close()
 
 
 def dual_menu(config: AppConfig, logger: logging.Logger):
@@ -488,7 +441,7 @@ def main() -> None:
     logger = setup_logger(lambda: [value for user in config.users.values()
                                   for value in (user.token, user.cookie, str(user.student_id))])
     while True:
-        print(safe_text(config, f"\n北京工商大学图书馆预约系统 v2.0 | 当前账号 {config.users[config.current_user].name}"))
+        print(safe_text(config, f"\n北京工商大学图书馆预约系统 v{__version__} | 当前账号 {config.users[config.current_user].name}"))
         print("1 用户管理（切换/新增/删除/配置/粘贴导入/自动识别）")
         print("2 连接体检与服务器校时    3 选座中心与收藏夹")
         print("4 立即发送预约            5 定时预约")

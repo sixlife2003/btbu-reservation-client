@@ -1,12 +1,8 @@
 """Pure form parsing shared by desktop and CLI."""
 import re
-from pathlib import Path
 from typing import Mapping
 from ..models import ReservationRequest, validate_request
-
-APP_DIR = Path(__file__).resolve().parents[2]
-CONFIG_PATH = APP_DIR / "reservation_config.json"
-LOG_DIR = APP_DIR / "reservation_logs"
+from ..paths import APP_DIR, CONFIG_PATH, LOG_DIR
 
 
 def parse_backup_device_ids(value: str) -> tuple[int, ...]:

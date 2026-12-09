@@ -9,12 +9,14 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 import tkinter as tk
-from tkinter import messagebox, scrolledtext, simpledialog, ttk
+from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
 
-from .. import (AppConfig, ConfigStore, DualUserRunner, FavoriteSeat, ReservationClient,
-                ReservationRunner, ServerClock, UserConfig, create_file_logger, default_times,
+from .. import (__version__, AppConfig, ConfigStore, FavoriteSeat, ReservationClient,
+                ServerClock, UserConfig, create_file_logger, default_times,
                 export_diagnostic_report, is_dpapi_available, mask_secret,
                 parse_credential_text, redact_sensitive)
+from ..execution import run_reservations
+from ..paths import CONFIG_FILENAME, LOG_DIRECTORY, desktop_data_dir
 from .forms import APP_DIR, CONFIG_PATH, LOG_DIR, build_request_from_values, parse_backup_device_ids
 from .floorplan import FloorplanWindow
 from .theme import COLORS, LOG_FONT, apply_theme, enable_dpi_awareness
@@ -36,7 +38,7 @@ class ReservationGUI:
         self._floorplan = None
         self._countdown_total = 0.0
         self.logger = create_file_logger(self.log_dir, "btbu_reservation_gui", self._current_secrets)
-        self.root.title("北京工商大学图书馆预约系统 v2.0")
+        self.root.title(f"北京工商大学图书馆预约系统 v{__version__}")
         self.root.geometry("1060x800")
         self.root.minsize(920, 700)
         self.root.resizable(True, True)
@@ -105,7 +107,7 @@ class ReservationGUI:
         container = ttk.Frame(self.root, padding=14)
         container.pack(fill="both", expand=True)
         ttk.Label(container, text="北京工商大学图书馆预约系统", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(container, text="v2.0 受控校时 · 备选顺延 · 双人协同 · DPAPI 加密", style="Muted.TLabel").pack(anchor="w", pady=(2, 8))
+        ttk.Label(container, text=f"v{__version__} 受控校时 · 备选顺延 · 双人协同 · DPAPI 加密", style="Muted.TLabel").pack(anchor="w", pady=(2, 8))
         badges = ttk.Frame(container)
         badges.pack(fill="x")
         for variable in (self.active_badge_var, self.security_badge_var, self.clock_badge_var):
@@ -259,6 +261,9 @@ class ReservationGUI:
         self._entry(profile, "默认备选座位", self.default_backup_var, 4, 2)
         ttk.Checkbutton(profile, text="启用 Windows DPAPI 加密存储", variable=self.encrypt_var, command=self._update_security_badge).grid(row=5, column=0, columnspan=2, sticky="w")
         self._buttons(profile, [("保存账号配置", self._save_user), ("测试连接并自动识别学号", self._test_connection)]).grid(row=5, column=2, columnspan=2, sticky="e")
+        self.import_config_button = ttk.Button(profile, text="导入旧版配置",
+                                               command=lambda: self._safe(self._import_legacy_config))
+        self.import_config_button.grid(row=6, column=0, columnspan=4, sticky="w", pady=(5, 0))
         ttk.Label(tab, text="粘贴 F12 的 cURL（bash/cmd）、PowerShell、原始 HTTP 请求头或 JSON。无需执行复制的命令。", style="Muted.TLabel").grid(row=1, column=0, sticky="w", pady=10)
         self.import_box = scrolledtext.ScrolledText(tab, height=8, wrap="word", font=LOG_FONT)
         self.import_box.grid(row=2, column=0, sticky="nsew")
@@ -369,7 +374,7 @@ class ReservationGUI:
         self.worker.start()
 
     def _set_running(self, running):
-        for button in (self.immediate_button, self.timed_button, self.health_button):
+        for button in (self.immediate_button, self.timed_button, self.health_button, self.import_config_button):
             button.configure(state="disabled" if running else "normal")
         self.stop_button.configure(state="normal" if running else "disabled")
 
@@ -435,6 +440,31 @@ class ReservationGUI:
         self.encrypt_var.set(self.config.encrypt_credentials)
         self._update_security_badge()
         self._refresh_users()
+
+    def _import_legacy_config(self):
+        source = filedialog.askopenfilename(parent=self.root, title="选择旧版 reservation_config.json",
+                                             filetypes=[("预约配置", "*.json")])
+        if not source:
+            return
+        if self.store.path.exists() and not messagebox.askyesno(
+            "替换当前配置", "将用旧版文件替换当前账号、收藏和设置。是否继续？", parent=self.root,
+        ):
+            return
+        try:
+            config = self.store.import_legacy(Path(source))
+        except OSError as exc:
+            raise ValueError("无法保存导入的配置，请检查当前用户数据目录是否可写。") from exc
+
+        self.config = config
+        self.base_url_var.set(config.base_url)
+        self.user_key_var.set(config.current_user)
+        self._load_selected_user()
+        self._refresh_favorites()
+        self._set_menu([])
+        self._set_reservations(([], {}))
+        self.punish_var.set("尚未查询违约/信用记录")
+        self._emit("已导入旧版账号、收藏和设置。", "success")
+        messagebox.showinfo("导入完成", "已导入账号、收藏和设置，原配置文件已保留。", parent=self.root)
 
     def _load_second_user(self):
         user = self.config.users.get(self.second_user_var.get())
@@ -582,33 +612,14 @@ class ReservationGUI:
             self.events.put(("clock", (clock.offset_seconds, min(sample.rtt_seconds for sample in clock.samples))))
 
     def _reservation_worker(self, config, tasks, timed):
-        client = ReservationClient(config, logger=self._emit)
-        try:
-            if timed:
-                request = tasks[0][1]
-                clock = ServerClock(client.session, config.base_url, timeout=client.timeout)
-                clock.logger = lambda msg: self._clock_log(clock, msg)
-                if not clock.coordinate_timed_launch(request.target_time, request.advance_seconds,
-                    lambda: client.prewarm(tasks[0][0]), self.stop_event, config.clock_samples,
-                    config.resync_lead_seconds, config.prewarm_lead_seconds,
-                    lambda remaining, stage, offset: self.events.put(("tick", (remaining, stage, offset)))):
-                    return
-            else:
-                client.prewarm(tasks[0][0])
-            self.events.put(("tick", (0, "正在预约", 0)))
-            if len(tasks) == 2:
-                result = DualUserRunner(config, client_factory=lambda _key: ReservationClient(config, logger=self._emit)).run(
-                    tasks, self.stop_event, self._show_user_result, self._seat_switch)
-                for key, summary in result.summaries.items():
-                    self._show_summary(key, summary)
-            else:
-                user, request = tasks[0]
-                summary = ReservationRunner(client).run(user, request, self.stop_event,
-                    lambda attempt, result: self._show_user_result(request.user_key, attempt, result),
-                    lambda previous, nxt: self._seat_switch(request.user_key, previous, nxt))
-                self._show_summary(request.user_key, summary)
-        finally:
-            client.close()
+        summaries = run_reservations(
+            config, tasks, self.stop_event, timed=timed, logger=self._emit,
+            on_result=self._show_user_result, on_seat_switch=self._seat_switch,
+            on_tick=lambda *values: self.events.put(("tick", values)),
+            on_clock=lambda *values: self.events.put(("clock", values)),
+        )
+        for key, summary in summaries.items():
+            self._show_summary(key, summary)
 
     def _show_user_result(self, key, attempt, result):
         self._emit(f"{key} #{attempt:02d} {result.kind.value}: {result.message} ({result.elapsed_ms:.0f} ms)", "success" if result.success else "info")
@@ -941,5 +952,12 @@ class ReservationGUI:
 def main():
     enable_dpi_awareness()
     root = tk.Tk()
-    ReservationGUI(root)
+    data_dir = desktop_data_dir()
+    try:
+        ReservationGUI(root, data_dir / CONFIG_FILENAME, data_dir / LOG_DIRECTORY)
+    except OSError:
+        root.withdraw()
+        messagebox.showerror("启动失败", f"无法写入本机数据目录，请检查权限。\n{data_dir}", parent=root)
+        root.destroy()
+        return
     root.mainloop()

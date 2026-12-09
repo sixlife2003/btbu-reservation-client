@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 import requests
+from . import __version__
 from .models import AppConfig
 from .security import mask_secret, redact_sensitive, is_dpapi_available
 from .client import ReservationClient
@@ -42,7 +43,7 @@ def export_diagnostic_report(config: AppConfig, output_dir: Path,
         client: Optional[ReservationClient] = None) -> Path:
     secrets = [item for user in config.users.values()
                for item in (user.token, user.cookie, str(user.student_id) if user.student_id else "")]
-    report = {"app_version": "2.0.0", "platform": platform.platform(),
+    report = {"app_version": __version__, "platform": platform.platform(),
         "base_url": config.base_url, "dpapi_available": is_dpapi_available(),
         "encrypt_credentials": config.encrypt_credentials,
         "users": {key: {"name": user.name, "token": mask_secret(user.token),

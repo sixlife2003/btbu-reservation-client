@@ -1,5 +1,5 @@
 """Public BTBU reservation v2 API (Python 3.9+)."""
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 from .security import mask_secret, is_dpapi_available, protect_secret, unprotect_secret, redact_sensitive
 from .models import (DEFAULT_BASE_URL, RESERVE_PATH, DATETIME_FORMAT, DEFAULT_PROFILES,

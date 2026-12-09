@@ -17,8 +17,10 @@ from PIL import Image
 
 import gui
 import final
-from btbu_reserve import (AppConfig, ConfigStore, ConnectionReport, FavoriteSeat,
+from btbu_reserve import (__version__, AppConfig, ConfigStore, ConnectionReport, FavoriteSeat,
     ReservationClient, ReservationResult, ResponseKind, RunSummary, UserConfig, is_dpapi_available)
+from btbu_reserve import execution
+from btbu_reserve.paths import desktop_data_dir
 from test_reservation_core import FakeResponse, valid_request
 
 
@@ -76,6 +78,12 @@ class FormAndConnectionTests(unittest.TestCase):
         self.assertEqual(module.APP_DIR, Path(final.__file__).resolve().parent)
         self.assertTrue(hasattr(module, "LOG_DIR"))
 
+    def test_bundled_app_uses_a_persistent_data_directory(self):
+        with tempfile.TemporaryDirectory() as appdata, patch.dict(os.environ, {"LOCALAPPDATA": appdata}), \
+                patch("sys.frozen", True, create=True):
+            self.assertEqual(desktop_data_dir(), Path(appdata) / "BTBUReservationClient")
+        self.assertEqual(desktop_data_dir(), gui.APP_DIR)
+
 
 class DesktopTests(unittest.TestCase):
     def setUp(self):
@@ -129,7 +137,7 @@ class DesktopTests(unittest.TestCase):
     def test_full_four_tab_instantiation_and_callback_cleanup(self):
         self.root.update_idletasks()
         self.assertEqual(len(self.app.notebook.tabs()), 4)
-        self.assertEqual(self.root.title(), "北京工商大学图书馆预约系统 v2.0")
+        self.assertEqual(self.root.title(), f"北京工商大学图书馆预约系统 v{__version__}")
         self.assertEqual(self.root.minsize(), (920, 700))
         self.assertIsNotNone(self.app._after_id)
         callback = self.app._after_id
@@ -319,7 +327,7 @@ class DesktopTests(unittest.TestCase):
                 return ReservationResult(ResponseKind.SUCCESS, 200, "新增成功", 1)
             def close(self):
                 self.closed = True
-        with patch("btbu_reserve.ui.app.ReservationClient", FakeClient):
+        with patch.object(execution, "ReservationClient", FakeClient):
             self.app._launch_worker(lambda: self.app._reservation_worker(config, tasks, False))
             self.pump()
         self.assertEqual({key for key, _ in sent}, {"user1", "user2"})
@@ -328,6 +336,44 @@ class DesktopTests(unittest.TestCase):
         text = self.app.log_box.get("1.0", "end")
         self.assertIn("user1 尝试次数", text)
         self.assertIn("user2 尝试次数", text)
+
+    @unittest.skipUnless(is_dpapi_available(), "Windows DPAPI required")
+    def test_import_legacy_config_confirms_replacement_and_preserves_original(self):
+        self.save_user()
+        original_destination = self.config_path.read_bytes()
+        legacy = self.config_path.with_name("legacy.json")
+        user = synthetic_user()
+        source_config = AppConfig(current_user="legacy", users={"legacy": user},
+                                  favorites=[FavoriteSeat(44, "旧版收藏")], encrypt_credentials=False)
+        ConfigStore(legacy).save(source_config)
+        original_source = legacy.read_bytes()
+        with patch("tkinter.filedialog.askopenfilename", return_value=str(legacy)), \
+                patch("tkinter.messagebox.askyesno", side_effect=[False, True]), \
+                patch("tkinter.messagebox.showinfo") as finished:
+            self.app._import_legacy_config()
+            self.assertEqual(self.config_path.read_bytes(), original_destination)
+            self.app._import_legacy_config()
+        finished.assert_called_once()
+        self.assertEqual(legacy.read_bytes(), original_source)
+        stored = json.loads(self.config_path.read_text(encoding="utf-8"))
+        self.assertTrue(stored["users"]["legacy"]["token"].startswith("dpapi:"))
+        self.assertTrue(stored["users"]["legacy"]["cookie"].startswith("dpapi:"))
+        self.assertEqual(ConfigStore(self.config_path).load(), replace(source_config, encrypt_credentials=True))
+        self.assertEqual(self.app.user_key_var.get(), "legacy")
+        self.assertEqual(self.app.favorites_tree.get_children(), ("44",))
+
+    def test_invalid_legacy_config_keeps_existing_file_and_active_profile(self):
+        self.save_user()
+        original = self.config_path.read_bytes()
+        config = self.app.config
+        legacy = self.config_path.with_name("legacy.json")
+        legacy.write_text('{"users": []}', encoding="utf-8")
+        with patch("tkinter.filedialog.askopenfilename", return_value=str(legacy)), \
+                patch("tkinter.messagebox.askyesno", return_value=True):
+            with self.assertRaisesRegex(ValueError, "账号列表"):
+                self.app._import_legacy_config()
+        self.assertEqual(self.config_path.read_bytes(), original)
+        self.assertIs(self.app.config, config)
 
     def test_countdown_progress_and_mask_toggle(self):
         self.app._update_tick(10, "等待预热", 0)
@@ -413,10 +459,26 @@ class CliTests(unittest.TestCase):
         clock.coordinate_timed_launch.return_value = True
         runner.run.return_value = RunSummary(1, 1, "success", .1, final_device_id=2)
         config = AppConfig(users={"user1": synthetic_user()})
-        with patch.object(final, "ReservationClient", return_value=client), patch.object(final, "ServerClock", return_value=clock), patch.object(final, "ReservationRunner", return_value=runner):
+        with patch.object(execution, "ReservationClient", return_value=client), \
+                patch.object(execution, "ServerClock", return_value=clock), \
+                patch.object(execution, "ReservationRunner", return_value=runner):
             final.execute_reservation(config, valid_request(), Mock(), timed=True)
         self.assertEqual(clock.coordinate_timed_launch.call_args.kwargs["prewarm_lead_seconds"], 8)
         runner.run.assert_called_once()
+        client.close.assert_called_once()
+
+    def test_timed_wait_cancellation_does_not_launch_any_runner(self):
+        client, clock = Mock(), Mock()
+        clock.coordinate_timed_launch.return_value = False
+        user = synthetic_user()
+        config = AppConfig(users={"user1": user, "user2": user})
+        tasks = [(user, valid_request()), (user, valid_request(user_key="user2"))]
+        with patch.object(execution, "ReservationClient", return_value=client), \
+                patch.object(execution, "ServerClock", return_value=clock), \
+                patch.object(execution, "DualUserRunner") as runner:
+            result = execution.run_reservations(config, tasks, threading.Event(), timed=True, logger=Mock())
+        self.assertEqual(result, {})
+        runner.assert_not_called()
         client.close.assert_called_once()
 
 

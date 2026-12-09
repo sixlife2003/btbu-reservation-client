@@ -162,6 +162,10 @@ class DualUserRunner:
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             futures = [(request.user_key, executor.submit(execute, (user, request))) for user, request in tasks]
-            return DualUserResult({key: future.result() for key, future in futures})
+            try:
+                return DualUserResult({key: future.result() for key, future in futures})
+            except BaseException:
+                stop_event.set()
+                raise
 
 
